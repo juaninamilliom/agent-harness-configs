@@ -24,6 +24,7 @@ run "in-plugin agent names qualified" bash -c '! grep -rnE "('\''|\"|\`)(plan-in
 run "de-beeped"            bash -c '! grep -rEinq "beep|justbeep|trello|solana|\bsui\b|@mysten|privy|turnkey|bluefin|hyperliquid|polymarket|\bdflow\b|kalshi|postman" plugins/ scaffold/ global/settings.fragment.json global/install.sh global/doctor.sh global/keybindings.json codex/ opencode/ addons/ README.md docs/philosophy.md docs/porting.md 2>/dev/null'
 run "global install test"  bash tests/test-global-install.sh
 run "init test"            bash tests/test-init.sh
+run "claude-fit test"      bash tests/test-claude-fit.sh
 [ -f tests/test-codex-install.sh ] && run "codex install test" bash tests/test-codex-install.sh
 [ -f tests/test-opencode-install.sh ] && run "opencode install test" bash tests/test-opencode-install.sh
 [ "$FAIL" = 0 ] && echo "ALL GREEN"

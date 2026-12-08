@@ -81,6 +81,24 @@ git clone https://github.com/juaninamilliom/agent-harness-config.git && cd agent
 Forking instead of consuming this marketplace? Re-point one line:
 `scaffold/settings.json`'s `extraKnownMarketplaces` repo.
 
+## Sessions without Opus — `bin/claude-fit`
+
+The architects pin `model: opus`. In a session limited to Sonnet and Haiku,
+launch through `bin/claude-fit` with a ceiling and every pin fits to it — no
+agent file changes:
+
+```bash
+bin/claude-fit --max-model sonnet            # or: HARNESS_MAX_MODEL=sonnet bin/claude-fit
+bin/claude-fit --max-model sonnet -p "..."   # print mode also gets --fallback-model haiku
+```
+
+It remaps the `opus` alias (and `sonnet`, for a `haiku` ceiling) to the
+ceiling's model ID, clamps any `--model` / `--fallback-model` /
+`ANTHROPIC_MODEL` / `CLAUDE_CODE_SUBAGENT_MODEL` above it, starts the session
+on the ceiling, and passes every other argument to `claude`. With no ceiling it
+is a plain passthrough, so it is safe to alias `claude` to it. Override the
+target IDs with `HARNESS_SONNET_MODEL` / `HARNESS_HAIKU_MODEL` when new models ship.
+
 ## Principles (short form)
 
 Read the code first. Claims carry anchors (a file:line and a command that

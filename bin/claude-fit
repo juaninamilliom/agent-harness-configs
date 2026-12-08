@@ -1,0 +1,104 @@
+#!/bin/bash
+# Launch Claude Code with every model the harness asks for capped at a ceiling.
+#
+# The harness agents pin `model: opus` and the graph workflows ask for `sonnet`.
+# In a session that cannot use Opus (or Sonnet), those pins must fit to what is
+# available instead of failing. This wrapper does that without editing a single
+# agent file: it remaps the model aliases above the ceiling to the ceiling's
+# model ID, clamps any explicit --model / --fallback-model above it, and passes
+# everything else through to `claude` untouched.
+#
+# Usage:
+#   claude-fit [--max-model opus|sonnet|haiku] [claude args...]
+#   HARNESS_MAX_MODEL=sonnet claude-fit [claude args...]
+#
+# With no ceiling (or `opus`) it is a plain passthrough to `claude`.
+#
+# Model IDs the aliases are remapped to (override when new models ship):
+#   HARNESS_SONNET_MODEL  default claude-sonnet-5-5
+#   HARNESS_HAIKU_MODEL   default claude-haiku-5-5
+# CLAUDE_BIN overrides the claude executable (used by tests).
+# Bash 3.2 compatible (macOS).
+set -euo pipefail
+
+SONNET_ID="${HARNESS_SONNET_MODEL:-claude-sonnet-5-5}"
+HAIKU_ID="${HARNESS_HAIKU_MODEL:-claude-haiku-5-5}"
+CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+CEIL="${HARNESS_MAX_MODEL:-}"
+
+# rank: haiku=1 sonnet=2 opus=3; 0 = unrecognised (left alone)
+rank() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *haiku*) echo 1 ;;
+    *sonnet*) echo 2 ;;
+    *opus*) echo 3 ;;
+    *) echo 0 ;;
+  esac
+}
+
+# Pull our own flag out; keep every other argument in order.
+ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --max-model) [ $# -ge 2 ] || { echo "claude-fit: --max-model needs a value" >&2; exit 2; }
+                 CEIL="$2"; shift 2 ;;
+    --max-model=*) CEIL="${1#--max-model=}"; shift ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+
+CEIL="$(printf '%s' "$CEIL" | tr '[:upper:]' '[:lower:]')"
+case "$CEIL" in
+  ""|opus) exec "$CLAUDE_BIN" ${ARGS[@]+"${ARGS[@]}"} ;;
+  sonnet) CEIL_RANK=2; CEIL_ID="$SONNET_ID" ;;
+  haiku)  CEIL_RANK=1; CEIL_ID="$HAIKU_ID" ;;
+  *) echo "claude-fit: unknown --max-model '$CEIL' (use opus, sonnet or haiku)" >&2; exit 2 ;;
+esac
+
+clamp() {  # echo the model, or the ceiling ID if the model sits above it
+  local r; r="$(rank "$1")"
+  if [ "$r" -gt "$CEIL_RANK" ]; then echo "$CEIL_ID"; else echo "$1"; fi
+}
+
+# Aliases above the ceiling resolve to the ceiling. This is what makes the
+# agents' `model: opus` frontmatter (and opusplan) fit.
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$CEIL_ID"
+[ "$CEIL_RANK" -lt 2 ] && export ANTHROPIC_DEFAULT_SONNET_MODEL="$CEIL_ID"
+# Background/small-model work never exceeds Haiku-or-ceiling.
+export ANTHROPIC_SMALL_FAST_MODEL="$HAIKU_ID"
+# Respect pre-set model env vars, but never above the ceiling.
+for v in ANTHROPIC_MODEL CLAUDE_CODE_SUBAGENT_MODEL; do
+  eval "cur=\${$v:-}"
+  # shellcheck disable=SC2154
+  [ -n "$cur" ] && export "$v=$(clamp "$cur")"
+done
+
+# Rewrite explicit --model / --fallback-model values; note print mode.
+OUT=()
+HAVE_MODEL=0; HAVE_FALLBACK=0; PRINT=0
+i=0; n=${#ARGS[@]}
+while [ "$i" -lt "$n" ]; do
+  a="${ARGS[$i]}"
+  case "$a" in
+    --model|--fallback-model)
+      OUT+=("$a")
+      [ "$a" = --model ] && HAVE_MODEL=1 || HAVE_FALLBACK=1
+      i=$((i + 1))
+      [ "$i" -lt "$n" ] && OUT+=("$(clamp "${ARGS[$i]}")") ;;
+    --model=*) HAVE_MODEL=1; OUT+=("--model=$(clamp "${a#--model=}")") ;;
+    --fallback-model=*) HAVE_FALLBACK=1; OUT+=("--fallback-model=$(clamp "${a#--fallback-model=}")") ;;
+    -p|--print) PRINT=1; OUT+=("$a") ;;
+    --) while [ "$i" -lt "$n" ]; do OUT+=("${ARGS[$i]}"); i=$((i + 1)); done; break ;;
+    *) OUT+=("$a") ;;
+  esac
+  i=$((i + 1))
+done
+
+PRE=()
+# No explicit model and none from the environment: start on the ceiling, not
+# on whatever the account default is (which may be the unavailable one).
+if [ "$HAVE_MODEL" = 0 ] && [ -z "${ANTHROPIC_MODEL:-}" ]; then PRE+=(--model "$CEIL_ID"); fi
+# --fallback-model only applies in print mode; step down one tier when possible.
+if [ "$PRINT" = 1 ] && [ "$HAVE_FALLBACK" = 0 ] && [ "$CEIL_RANK" -gt 1 ]; then PRE+=(--fallback-model "$HAIKU_ID"); fi
+
+exec "$CLAUDE_BIN" ${PRE[@]+"${PRE[@]}"} ${OUT[@]+"${OUT[@]}"}
