@@ -9,15 +9,20 @@
 # everything else through to `claude` untouched.
 #
 # Usage:
-#   claude-fit [--max-model opus|sonnet|haiku] [claude args...]
+#   claude-fit [--max-model auto|opus|sonnet|haiku|none] [claude args...]
 #   HARNESS_MAX_MODEL=sonnet claude-fit [claude args...]
 #
-# With no ceiling (or `opus`) it is a plain passthrough to `claude`.
+# auto (the default whenever ANTHROPIC_API_KEY is set): probe which models the
+# key can call and cap at the best one. Use this for a key issued with a model
+# limit, such as a take-home's. Without ANTHROPIC_API_KEY (a subscription
+# login), or with `none`/`opus`, it is a plain passthrough to `claude`.
 #
 # Model IDs the aliases are remapped to (override when new models ship):
 #   HARNESS_SONNET_MODEL  default claude-sonnet-5-5
 #   HARNESS_HAIKU_MODEL   default claude-haiku-5-5
-# CLAUDE_BIN overrides the claude executable (used by tests).
+#   HARNESS_OPUS_MODEL    default claude-opus-5-5 (probed by auto)
+# auto caches its answer per key for 24h in ~/.cache/claude-fit/ (key hash only).
+# CLAUDE_BIN / CURL_BIN override the executables (used by tests).
 # Bash 3.2 compatible (macOS).
 set -euo pipefail
 
@@ -48,11 +53,52 @@ while [ $# -gt 0 ]; do
 done
 
 CEIL="$(printf '%s' "$CEIL" | tr '[:upper:]' '[:lower:]')"
+# No ceiling given but an API key is in play (e.g. a key issued for a take-home,
+# limited to some models): fit to what that key can actually call. Subscription
+# logins have no ANTHROPIC_API_KEY and are never probed.
+if [ -z "$CEIL" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then CEIL=auto; fi
+
+# auto: probe the key, highest tier first, with a 1-token request per model.
+# 200 = usable; 400/403/404 = not available to this key; anything else
+# (401 bad key, 429/5xx busy, network down) is not evidence of a model limit,
+# so stop probing and leave the session uncapped. Result cached per key for 24h.
+probe() {  # echo the HTTP status of a 1-token request to model $1
+  printf 'x-api-key: %s\n' "$ANTHROPIC_API_KEY" | "$CURL_BIN" -sS -o /dev/null -w '%{http_code}' \
+    --max-time 20 -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+    -d "{\"model\":\"$1\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" \
+    "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/v1/messages" 2>/dev/null || echo 000
+}
+resolve_auto() {
+  if [ -z "${ANTHROPIC_API_KEY:-}" ]; then echo none; return; fi
+  local hash dir file tier id code
+  hash="$(printf '%s' "$ANTHROPIC_API_KEY" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-fit"; file="$dir/$hash"
+  if [ -f "$file" ] && [ -z "$(find "$file" -mmin +1440 2>/dev/null)" ]; then cat "$file"; return; fi
+  for tier in opus sonnet haiku; do
+    case "$tier" in opus) id="$OPUS_ID" ;; sonnet) id="$SONNET_ID" ;; haiku) id="$HAIKU_ID" ;; esac
+    code="$(probe "$id")"
+    case "$code" in
+      200) break ;;
+      400|403|404) continue ;;
+      *) echo "claude-fit: model probe got HTTP $code for $id; not capping" >&2; echo none; return ;;
+    esac
+  done
+  [ "$code" = 200 ] || { echo "claude-fit: this API key can use none of the probed models; not capping" >&2; echo none; return; }
+  mkdir -p "$dir" && printf '%s' "$tier" > "$file"
+  echo "$tier"
+}
+OPUS_ID="${HARNESS_OPUS_MODEL:-claude-opus-5-5}"
+CURL_BIN="${CURL_BIN:-curl}"
+if [ "$CEIL" = auto ]; then
+  CEIL="$(resolve_auto)"
+  case "$CEIL" in sonnet|haiku) echo "claude-fit: API key is limited; capping models at $CEIL" >&2 ;; esac
+fi
+
 case "$CEIL" in
-  ""|opus) exec "$CLAUDE_BIN" ${ARGS[@]+"${ARGS[@]}"} ;;
+  ""|none|opus) exec "$CLAUDE_BIN" ${ARGS[@]+"${ARGS[@]}"} ;;
   sonnet) CEIL_RANK=2; CEIL_ID="$SONNET_ID" ;;
   haiku)  CEIL_RANK=1; CEIL_ID="$HAIKU_ID" ;;
-  *) echo "claude-fit: unknown --max-model '$CEIL' (use opus, sonnet or haiku)" >&2; exit 2 ;;
+  *) echo "claude-fit: unknown --max-model '$CEIL' (use auto, opus, sonnet, haiku or none)" >&2; exit 2 ;;
 esac
 
 clamp() {  # echo the model, or the ceiling ID if the model sits above it

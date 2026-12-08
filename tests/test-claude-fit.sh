@@ -13,9 +13,9 @@ for v in ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_S
 done
 EOF
 chmod +x "$SB/claude"
-fit() { env -u HARNESS_MAX_MODEL -u ANTHROPIC_MODEL -u CLAUDE_CODE_SUBAGENT_MODEL \
+fit() { env -u HARNESS_MAX_MODEL -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_MODEL -u CLAUDE_CODE_SUBAGENT_MODEL \
           -u ANTHROPIC_DEFAULT_OPUS_MODEL -u ANTHROPIC_DEFAULT_SONNET_MODEL -u ANTHROPIC_SMALL_FAST_MODEL \
-          CLAUDE_BIN="$SB/claude" "$@"; }
+          CLAUDE_BIN="$SB/claude" CURL_BIN="$SB/curl" XDG_CACHE_HOME="$SB/cache" "$@"; }
 
 out=$(fit bin/claude-fit --resume abc)
 chk "no ceiling = passthrough"          'grep -qx "ARGS: \[--resume\] \[abc\]" <<<"$out" && grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=" <<<"$out"'
@@ -43,6 +43,41 @@ chk "haiku: fallback clamped"           'grep -q "\[--fallback-model\] \[claude-
 
 out=$(fit HARNESS_SONNET_MODEL=claude-sonnet-9 bin/claude-fit --max-model sonnet)
 chk "model ID override"                 'grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-sonnet-9" <<<"$out"'
+
+# --- auto: fake curl answers per model from FAKE_CODES ("opus=404 sonnet=200 ..."),
+# logs each probed model, and checks the key arrives on stdin, never in argv.
+cat > "$SB/curl" <<'EOF'
+#!/bin/bash
+hdr=$(cat); case "$hdr" in "x-api-key: "*) ;; *) echo 999; exit 0 ;; esac
+case "$*" in *sk-test*) echo 998; exit 0 ;; esac
+m=$(printf '%s' "$*" | sed -E 's/.*"model":"([^"]+)".*/\1/')
+echo "$m" >> "$PROBES"
+for kv in $FAKE_CODES; do case "$m" in *"${kv%%=*}"*) echo "${kv#*=}"; exit 0 ;; esac; done
+echo 200
+EOF
+chmod +x "$SB/curl"; export PROBES="$SB/probes"
+
+out=$(fit FAKE_CODES="opus=403 sonnet=200" bin/claude-fit 2>&1)
+chk "no API key: never probed"          '[ ! -s "$PROBES" ] && grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=" <<<"$out"'
+
+out=$(fit ANTHROPIC_API_KEY=sk-test-a FAKE_CODES="opus=403" bin/claude-fit 2>&1)
+chk "API key + no opus: capped sonnet"  'grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-sonnet-5-5" <<<"$out" && grep -q "capping models at sonnet" <<<"$out"'
+chk "key sent on stdin, not argv"       '! grep -qE "^99[89]$" "$PROBES" && grep -q opus "$PROBES"'
+
+: > "$PROBES"; out=$(fit ANTHROPIC_API_KEY=sk-test-a FAKE_CODES="opus=403" bin/claude-fit 2>&1)
+chk "result cached per key"             '[ ! -s "$PROBES" ] && grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-sonnet-5-5" <<<"$out"'
+
+out=$(fit ANTHROPIC_API_KEY=sk-test-b FAKE_CODES="opus=404 sonnet=404" bin/claude-fit 2>&1)
+chk "API key + haiku only: capped"      'grep -qx "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-haiku-5-5" <<<"$out"'
+
+out=$(fit ANTHROPIC_API_KEY=sk-test-c bin/claude-fit 2>&1)
+chk "unrestricted key: passthrough"     'grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=" <<<"$out" && ! grep -q "\\[--model\\]" <<<"$out"'
+
+out=$(fit ANTHROPIC_API_KEY=sk-test-d FAKE_CODES="opus=401" bin/claude-fit 2>&1)
+chk "bad key/outage: no cap, no cache"  'grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=" <<<"$out" && grep -q "HTTP 401" <<<"$out" && [ $(ls "$SB/cache/claude-fit" | wc -l) -eq 3 ]'
+
+: > "$PROBES"; out=$(fit ANTHROPIC_API_KEY=sk-test-e HARNESS_MAX_MODEL=none bin/claude-fit 2>&1)
+chk "none opts out with a key"          '[ ! -s "$PROBES" ] && grep -qx "ANTHROPIC_DEFAULT_OPUS_MODEL=" <<<"$out"'
 
 chk "bad ceiling rejected"              '! fit bin/claude-fit --max-model gpt >/dev/null 2>&1'
 

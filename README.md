@@ -81,23 +81,33 @@ git clone https://github.com/juaninamilliom/agent-harness-config.git && cd agent
 Forking instead of consuming this marketplace? Re-point one line:
 `scaffold/settings.json`'s `extraKnownMarketplaces` repo.
 
-## Sessions without Opus — `bin/claude-fit`
+## Model-limited sessions — `bin/claude-fit`
 
-The architects pin `model: opus`. In a session limited to Sonnet and Haiku,
-launch through `bin/claude-fit` with a ceiling and every pin fits to it — no
+The architects pin `model: opus`. When a session cannot use Opus — typically
+an `ANTHROPIC_API_KEY` issued with a model limit, such as one for a take-home —
+launch through `bin/claude-fit` and every pin fits to what is available, with no
 agent file changes:
 
 ```bash
-bin/claude-fit --max-model sonnet            # or: HARNESS_MAX_MODEL=sonnet bin/claude-fit
-bin/claude-fit --max-model sonnet -p "..."   # print mode also gets --fallback-model haiku
+export ANTHROPIC_API_KEY=...   # the limited key
+bin/claude-fit                 # probes the key, caps at the best model it can call
 ```
 
-It remaps the `opus` alias (and `sonnet`, for a `haiku` ceiling) to the
-ceiling's model ID, clamps any `--model` / `--fallback-model` /
-`ANTHROPIC_MODEL` / `CLAUDE_CODE_SUBAGENT_MODEL` above it, starts the session
-on the ceiling, and passes every other argument to `claude`. With no ceiling it
-is a plain passthrough, so it is safe to alias `claude` to it. Override the
-target IDs with `HARNESS_SONNET_MODEL` / `HARNESS_HAIKU_MODEL` when new models ship.
+With `ANTHROPIC_API_KEY` set and no ceiling given, it sends a 1-token request
+per tier (Opus, then Sonnet, then Haiku) and caps at the first that answers;
+the answer is cached per key for 24h in `~/.cache/claude-fit/`. A bad key or an
+outage is not read as a limit: it warns and leaves the session uncapped. With
+no API key (a subscription login) nothing is probed and it is a plain
+passthrough, so it is safe to alias `claude` to it.
+
+Set the ceiling yourself with `--max-model sonnet|haiku` (or
+`HARNESS_MAX_MODEL`); `none` turns it off even with a key set. Capping remaps
+the `opus` alias (and `sonnet`, for a `haiku` ceiling) to the ceiling's model
+ID, clamps any `--model` / `--fallback-model` / `ANTHROPIC_MODEL` /
+`CLAUDE_CODE_SUBAGENT_MODEL` above it, starts the session on the ceiling, and
+adds `--fallback-model haiku` in print mode. Override the IDs with
+`HARNESS_OPUS_MODEL` / `HARNESS_SONNET_MODEL` / `HARNESS_HAIKU_MODEL` when new
+models ship.
 
 ## Principles (short form)
 
