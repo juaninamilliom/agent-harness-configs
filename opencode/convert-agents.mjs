@@ -15,10 +15,17 @@
 //   model       -> dropped: the subagent inherits the session's model, which is
 //                  what lets the same file run on a local model
 //   color       -> dropped
-//   tools       -> permission: no Edit/Write -> edit deny; Bash(git:*) -> bash
-//                  {"*": deny, "git *": allow}; no Bash -> bash deny; no
-//                  WebFetch/WebSearch/Task -> webfetch/websearch/task deny.
-//                  No tools line at all -> no permission block (inherits).
+//   tools       -> permission, deny by default: `"*": deny` first, then one
+//                  allow per tool the converter recognised (table TOOL below).
+//                  Bash(git:*) -> bash {"git *": allow}. OpenCode takes the
+//                  LAST matching rule and matches the permission name by
+//                  wildcard, so the leading deny covers every tool this file
+//                  does not name: MCP tools, tools added in a later OpenCode.
+//                  No tools line at all -> no permission block (inherits), as
+//                  in Claude Code.
+//   disallowedTools -> the allow is left out (tools present), or a deny rule
+//                  is written (tools absent). Bash(p) denies go after every
+//                  bash allow.
 //                  OpenCode checks each part of a chained command on its
 //                  own and exempts cd, so `cd <dir> && npx tsc --noEmit`
 //                  passes on "npx tsc *" alone, while `git status && echo x`
@@ -32,9 +39,32 @@
 // and are skipped. The three graph agents are skipped too: they exist to be dispatched by the
 // plan-graph/review-graph workflow scripts, which OpenCode cannot run.
 //
-// Permissions fail closed. `tools` may be a comma list, a YAML flow list or a
-// YAML block list. A `tools` key that is present and empty denies everything;
-// only an absent key inherits. `disallowedTools` entries become deny rules.
+// Accepted input, and nothing else. A file outside this format is skipped with
+// a message in every mode, because a line this parser misreads could hide a
+// `tools` key and the agent would inherit every tool:
+//   - frontmatter between two `---` lines
+//   - each line is `key: value` at column 0, a `#` comment, blank, or an
+//     indented continuation of a key other than tools/disallowedTools
+//   - `tools` and `disallowedTools` are one line, comma separated, unquoted:
+//     `tools: Read, Grep, Glob, Bash(git:*)` (what Claude Code documents and
+//     what /harness:make-architect writes). No YAML lists, no comments.
+//   - each key appears once, spelled exactly `tools` / `disallowedTools`
+// An entry in `tools` with no OpenCode equivalent (an MCP tool, a scoped
+// Read(...)) is not granted and is reported. The same entry in
+// `disallowedTools` skips the file when `tools` is absent, since no deny rule
+// can express it.
+//
+// What a grant means. In Claude Code a `tools` line makes a tool available and
+// the user's permission settings still decide whether it prompts. An OpenCode
+// agent rule comes after the user's config and wins. So for input the harness
+// did not write (--within), a grant of a tool with side effects (bash, edit,
+// webfetch, websearch, task, skill, todowrite) is written as `ask`, and only
+// read, grep, glob and list are written as `allow`. A project file cannot turn
+// a user's "ask" into "allow". The harness's own agents are written as `allow`.
+//
+// A generated file in the destination that this run did not write is removed:
+// its source was deleted, renamed, or is now skipped, and it may carry looser
+// rules from an earlier converter.
 //
 // --within <root> is for input the harness did not write (a project's own
 // .claude/agents). The destination must resolve inside <root>, a target that
@@ -59,30 +89,60 @@ if (!src || !dest || (withinAt >= 0 && !within)) {
   process.exit(2)
 }
 
+const TOOL_KEYS = ['tools', 'disallowedTools']
+const TOOL_KEY_LOOKALIKE = /^(allowed|disallowed)?[-_]?tools$/i
+
+// "A, B(c, d), E" -> ["A", "B(c, d)", "E"]
+function splitTools(value) {
+  const out = []
+  let depth = 0, current = ''
+  for (const ch of value) {
+    if (ch === '(') depth++
+    if (ch === ')') depth--
+    if (ch === ',' && depth === 0) { out.push(current.trim()); current = ''; continue }
+    current += ch
+  }
+  out.push(current.trim())
+  return out.filter(Boolean)
+}
+
 function parseFrontmatter(text) {
   const lines = text.split('\n')
-  if (lines[0] !== '---') throw new Error('no frontmatter')
+  if (lines[0] !== '---') throw new Error('not an agent file: no frontmatter')
   const end = lines.indexOf('---', 1)
-  if (end < 0) throw new Error('unterminated frontmatter')
+  if (end < 0) throw new Error('not an agent file: unterminated frontmatter')
   const fields = {}
-  let listKey = null
-  for (const line of lines.slice(1, end)) {
-    const item = line.match(/^\s+-\s+(.*)$/)
-    if (item && listKey) { // YAML block list under the last empty key
-      const entry = item[1].trim().replace(/^(["'])(.*)\1$/, '$2')
-      fields[listKey] = fields[listKey] ? `${fields[listKey]}, ${entry}` : entry
+  let current = null
+  for (const [i, line] of lines.slice(1, end).entries()) {
+    const where = `frontmatter line ${i + 2}`
+    if (line.trim() === '' || line.startsWith('#')) continue
+    if (/^\s/.test(line)) { // continuation of the previous key's value
+      if (current === null || TOOL_KEYS.includes(current)) throw new Error(`${where}: ${current || 'value'} must be on one line`)
+      if (/^\s+[A-Za-z][\w-]*:(\s|$)/.test(line)) throw new Error(`${where}: an indented "key:" line is ambiguous; keys start at column 0`)
+      fields[current] = `${fields[current]} ${line.trim()}`.trim()
       continue
     }
-    const m = line.match(/^([A-Za-z_-]+):\s*(.*)$/)
-    if (!m) continue
-    let value = m[2].trim()
-    listKey = value === '' ? m[1] : null
-    const flow = value.match(/^\[(.*)\]$/) // YAML flow list
-    if (flow) value = flow[1].split(',').map(t => t.trim().replace(/^(["'])(.*)\1$/, '$2')).join(', ')
-    if (value.startsWith('"')) {
-      try { value = JSON.parse(value) } catch { value = value.replace(/^"|"$/g, '') }
+    const m = line.match(/^([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?$/)
+    if (!m) throw new Error(`${where}: not a "key: value" line`)
+    const [, key, raw = ''] = m
+    if (!TOOL_KEYS.includes(key) && TOOL_KEY_LOOKALIKE.test(key)) throw new Error(`${where}: key "${key}" must be spelled tools or disallowedTools`)
+    if (key in fields && (TOOL_KEYS.includes(key) || key === 'name')) throw new Error(`${where}: "${key}" appears twice`)
+    let value = raw.trim()
+    if (TOOL_KEYS.includes(key)) {
+      const entries = splitTools(value)
+      for (const entry of entries) {
+        if (!/^[A-Za-z_][\w-]*(\([\x20-\x27\x2a-\x7e]*\))?$/.test(entry)) throw new Error(`${where}: ${key} entry ${JSON.stringify(entry)} is not a tool name (accepted: Read, Grep, Bash(git:*), on one line)`)
+      }
+      if (key === 'disallowedTools' && !entries.length) throw new Error(`${where}: disallowedTools is empty`)
+      fields[key] = entries
+    } else {
+      if (/^[>|][+-]?$/.test(value)) value = '' // YAML block scalar: the indented lines that follow are the value
+      if (value.startsWith('"')) {
+        try { value = JSON.parse(value) } catch { value = value.replace(/^"|"$/g, '') }
+      }
+      fields[key] = value.replace(/\\n/g, '\n')
     }
-    fields[m[1]] = value.replace(/\\n/g, '\n')
+    current = key
   }
   return { fields, body: lines.slice(end + 1).join('\n') }
 }
@@ -90,59 +150,85 @@ function parseFrontmatter(text) {
 const unqualify = s => s.replace(/harness:([a-z0-9-]+)/g, '$1')
 const projectFile = s => s.replace(/(?<![\w./-])CLAUDE\.md/g, 'AGENTS.md (or CLAUDE.md)')
 
-const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
-const splitTools = s => (s || '').split(',').map(t => t.trim()).filter(Boolean)
-const bashPattern = t => { const m = t.match(/^Bash\((.*)\)$/); return m && m[1].split(':').join(' ') }
+// Claude Code tool -> the OpenCode permission that gates it. Emitted in this order.
+const TOOL = Object.assign(Object.create(null), { // no prototype: "constructor" is not a tool
+  Read: 'read', Grep: 'grep', Glob: 'glob', LS: 'list',
+  Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit',
+  WebFetch: 'webfetch', WebSearch: 'websearch', Task: 'task', Agent: 'task',
+  TodoWrite: 'todowrite', Skill: 'skill',
+})
+const READ_ONLY = new Set(['read', 'grep', 'glob', 'list'])
+const ORDER = ['read', 'grep', 'glob', 'list', 'edit', 'bash', 'webfetch', 'websearch', 'task', 'todowrite', 'skill']
+// OpenCode's built-in read rules ask before a .env file. A bare `read: allow`
+// placed after them would win, so the allow carries them along.
+const READ_RULES = [['*', 'allow'], ['*.env', 'ask'], ['*.env.*', 'ask'], ['*.env.example', 'allow']]
+const baseTool = t => t.replace(/\(.*\)$/, '')
+const bashPattern = t => { const m = t.match(/^Bash\((.*)\)$/); return m ? m[1].split(':').join(' ').trim() : null }
 
-function toPermission(tools, disallowedTools) {
-  const perm = allowPermission(tools) || {}
-  for (const tool of splitTools(disallowedTools)) {
+// Returns { rules, notes }: rules is null (inherit) or an ordered list of
+// [permission, action | [[pattern, action], ...]].
+function toPermission(tools, disallowed = [], trusted = true) {
+  const notes = []
+  const grant = trusted ? 'allow' : 'ask' // for tools with side effects; see "What a grant means"
+  const bashDenyAll = disallowed.some(t => t === 'Bash' || ['', '*'].includes(bashPattern(t)))
+  const bashDenies = [...new Set(disallowed.map(bashPattern).filter(p => p && p !== '*'))]
+  const bashRules = allows => bashDenies.length ? [...allows.filter(([p]) => !bashDenies.includes(p)), ...bashDenies.map(p => [p, 'deny'])] : allows
+
+  if (tools === undefined) { // inherits every tool; only denies to write
+    if (!disallowed.length) return { rules: null, notes }
+    const denied = new Set()
+    for (const tool of disallowed) {
+      if (baseTool(tool) === 'Bash') continue
+      if (!TOOL[baseTool(tool)]) throw new Error(`disallowedTools entry ${JSON.stringify(tool)} has no OpenCode permission to deny, and without a tools line the agent would keep it`)
+      denied.add(TOOL[baseTool(tool)]) // a scoped entry such as Read(./secrets/**) denies the whole tool
+    }
+    if (bashDenyAll) denied.add('bash')
+    const rules = ORDER.filter(key => denied.has(key)).map(key => [key, 'deny'])
+    if (!bashDenyAll && bashDenies.length) rules.push(['bash', bashRules([])]) // denies only: the inherited rules stay in front
+    return { rules, notes }
+  }
+
+  const granted = new Set()
+  const bashAllows = []
+  for (const tool of tools) {
     const pattern = bashPattern(tool)
-    if (EDIT_TOOLS.includes(tool)) perm.edit = 'deny'
-    else if (tool === 'Bash') perm.bash = 'deny'
-    else if (pattern && perm.bash !== 'deny') perm.bash = { ...(perm.bash || { '*': 'allow' }), [pattern]: 'deny' }
-    else if (tool === 'WebFetch') perm.webfetch = 'deny'
-    else if (tool === 'WebSearch') perm.websearch = 'deny'
-    else if (tool === 'Task' || tool === 'Agent') perm.task = 'deny'
+    if (tool === 'Bash' || pattern === '*') bashAllows.unshift(['*', grant])
+    else if (pattern) bashAllows.push([pattern, grant])
+    else if (TOOL[tool]) granted.add(TOOL[tool])
+    else notes.push(`not granted, no OpenCode equivalent: ${tool}`) // unknown, MCP, or scoped such as Read(./src/**)
   }
-  return Object.keys(perm).length ? perm : null
+  for (const tool of disallowed) if (TOOL[baseTool(tool)]) granted.delete(TOOL[baseTool(tool)])
+  const rules = [['*', 'deny']]
+  for (const key of ORDER) {
+    if (key === 'bash') {
+      if (bashDenyAll || !bashAllows.length) continue
+      const all = bashAllows[0][0] === '*'
+      const list = bashRules(all ? [['*', grant]] : bashAllows)
+      rules.push(['bash', all && list.length === 1 ? grant : list])
+    } else if (granted.has(key)) rules.push([key, key === 'read' ? READ_RULES : READ_ONLY.has(key) ? 'allow' : grant])
+  }
+  return { rules, notes }
 }
 
-function allowPermission(tools) {
-  if (tools === undefined || tools.trim() === '*') return null
-  const list = splitTools(tools)
-  const has = name => list.includes(name)
-  const perm = {}
-  if (!EDIT_TOOLS.some(has)) perm.edit = 'deny'
-  if (!has('Bash')) {
-    const patterns = list.map(bashPattern).filter(Boolean)
-    perm.bash = patterns.length
-      ? Object.fromEntries([['*', 'deny'], ...patterns.map(p => [p, 'allow'])])
-      : 'deny'
-  }
-  if (!has('WebFetch')) perm.webfetch = 'deny'
-  if (!has('WebSearch')) perm.websearch = 'deny'
-  if (!has('Task') && !has('Agent')) perm.task = 'deny'
-  return perm
-}
-
-function convert(text) {
+function convert(text, trusted) {
   const { fields, body } = parseFrontmatter(text)
   const description = projectFile(unqualify((fields.description || '').split(/\s*Examples?:|<example>/)[0]))
+    .replace(/[\u007f-\u009f]/g, '') // JSON.stringify leaves these raw, and YAML rejects them
     .replace(/\s+/g, ' ')
     .trim()
   const out = ['---', MARK, `description: ${JSON.stringify(description)}`, 'mode: subagent']
-  const perm = toPermission(fields.tools, fields.disallowedTools)
-  if (perm) {
+  const { rules, notes } = toPermission(fields.tools, fields.disallowedTools, trusted)
+  if (rules) {
     out.push('permission:')
-    for (const [key, value] of Object.entries(perm)) {
-      if (typeof value === 'string') { out.push(`  ${key}: ${value}`); continue }
-      out.push(`  ${key}:`)
-      for (const [pattern, action] of Object.entries(value)) out.push(`    ${JSON.stringify(pattern)}: ${action}`)
+    for (const [key, value] of rules) {
+      const name = /^[a-z_]+$/.test(key) ? key : JSON.stringify(key)
+      if (typeof value === 'string') { out.push(`  ${name}: ${value}`); continue }
+      out.push(`  ${name}:`)
+      for (const [pattern, action] of value) out.push(`    ${JSON.stringify(pattern)}: ${action}`)
     }
   }
   out.push('---')
-  return { name: fields.name, text: out.join('\n') + '\n' + projectFile(unqualify(body)) }
+  return { name: fields.name, notes, text: out.join('\n') + '\n' + projectFile(unqualify(body)) }
 }
 
 // --within: the destination, through any symlink, must stay inside <root>.
@@ -161,30 +247,49 @@ fs.mkdirSync(dest, { recursive: true })
 if (root) assertInside(dest, root)
 const isSymlink = p => { try { return fs.lstatSync(p).isSymbolicLink() } catch { return false } }
 const NOFOLLOW = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW
-let converted = 0
+const isFile = p => { try { return fs.lstatSync(p).isFile() } catch { return false } }
+const generated = p => isFile(p) && fs.readFileSync(p, 'utf8').includes(MARK)
+const written = new Set()
+let converted = 0, skipped = 0
 for (const file of fs.readdirSync(src).filter(f => f.endsWith('.md') && !f.startsWith('_')).sort()) {
   let result
-  try { result = convert(fs.readFileSync(path.join(src, file), 'utf8')) } catch (e) {
-    console.log(`  not an agent file (${e.message}) - skipped: ${path.join(src, file)}`)
+  try { result = convert(fs.readFileSync(path.join(src, file), 'utf8'), !root) } catch (e) {
+    console.log(`  skipped (${e.message}): ${path.join(src, file)}`)
+    skipped++
     continue
   }
-  const { name, text } = result
+  const { name, text, notes } = result
   const agent = name || path.basename(file, '.md')
   if (GRAPH_AGENTS.has(agent)) continue
   if (!/^[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$/.test(agent)) {
-    console.log(`  agent name is not a plain slug - skipped: ${path.join(src, file)}`)
+    console.log(`  skipped (agent name is not a plain slug): ${path.join(src, file)}`)
+    skipped++
     continue
   }
+  for (const note of notes) console.log(`  ${file}: ${note}`)
   const target = path.join(dest, `${agent}.md`)
   if (root && isSymlink(target)) {
     console.log(`  target is a symlink - skipped: ${target}`)
     continue
   }
-  if (fs.existsSync(target) && !fs.readFileSync(target, 'utf8').includes(MARK)) {
-    console.log(`  exists, not generated by the harness - skipped: ${target}`)
-    continue
+  if (fs.existsSync(target)) { // follows a symlink: a config dir managed by a dotfiles tool links its files
+    if (!fs.statSync(target).isFile()) {
+      console.log(`  exists and is not a file - skipped: ${target}`)
+      continue
+    }
+    if (!fs.readFileSync(target, 'utf8').includes(MARK)) {
+      console.log(`  exists, not generated by the harness - skipped: ${target}`)
+      continue
+    }
   }
   fs.writeFileSync(target, text, root ? { flag: NOFOLLOW } : undefined)
+  written.add(`${agent}.md`)
   converted++
 }
-console.log(`agents converted: ${converted} (at ${dest})`)
+for (const file of fs.readdirSync(dest).filter(f => f.endsWith('.md') && !written.has(f))) {
+  const stale = path.join(dest, file)
+  if (GRAPH_AGENTS.has(path.basename(file, '.md')) || !generated(stale)) continue // isFile: never a symlink or a directory
+  fs.unlinkSync(stale)
+  console.log(`  removed, no longer produced by this run: ${stale}`)
+}
+console.log(`agents converted: ${converted}${skipped ? `, skipped: ${skipped}` : ''} (at ${dest})`)
