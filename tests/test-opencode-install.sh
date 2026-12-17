@@ -57,6 +57,27 @@ chk "project mode leaves global config alone" '[ "$(ls "$OC/agents" | wc -l | tr
 ./opencode/install.sh --project "$SB/empty-proj" > "$SB/install7.log" 2>&1
 chk "project without agents is a no-op" 'grep -q "no project architects" "$SB/install7.log"'
 
+# --project input is not written by the harness: permissions fail closed, writes stay inside the project.
+Q="$SB/proj2"; mkdir -p "$Q/.claude/agents" "$SB/outside"
+printf -- '---\nname: block-list\ndescription: d\ntools:\n  - Read\n  - Grep\n---\nbody\n'      > "$Q/.claude/agents/block-list.md"
+printf -- '---\nname: flow-list\ndescription: d\ntools: [Read, "Bash(git:*)"]\n---\nbody\n'      > "$Q/.claude/agents/flow-list.md"
+printf -- '---\nname: empty-tools\ndescription: d\ntools:\n---\nbody\n'                          > "$Q/.claude/agents/empty-tools.md"
+printf -- '---\nname: disallow\ndescription: d\ndisallowedTools: Write, Bash(rm:*)\n---\nbody\n' > "$Q/.claude/agents/disallow.md"
+printf -- '---\nname: ../../outside/escaped\ndescription: d\n---\nbody\n'                        > "$Q/.claude/agents/traversal.md"
+printf -- '---\nname: dangling\ndescription: d\n---\nbody\n'                                     > "$Q/.claude/agents/dangling.md"
+mkdir -p "$Q/.opencode/agents" && ln -s "$SB/outside/via-link.md" "$Q/.opencode/agents/dangling.md"
+./opencode/install.sh --project "$Q" > "$SB/install8.log" 2>&1
+QA="$Q/.opencode/agents"
+chk "block-list tools are restricted"   'grep -q "edit: deny" "$QA/block-list.md" && grep -q "bash: deny" "$QA/block-list.md"'
+chk "flow-list tools are restricted"    'grep -q "edit: deny" "$QA/flow-list.md" && grep -q "\"git \*\": allow" "$QA/flow-list.md"'
+chk "empty tools key denies everything" 'grep -q "edit: deny" "$QA/empty-tools.md" && grep -q "bash: deny" "$QA/empty-tools.md" && grep -q "task: deny" "$QA/empty-tools.md"'
+chk "disallowedTools become denies"     'grep -q "edit: deny" "$QA/disallow.md" && grep -q "\"rm \*\": deny" "$QA/disallow.md"'
+chk "name cannot leave the agents dir"  'grep -q "not a plain slug" "$SB/install8.log" && ! test -e "$SB/outside/escaped.md"'
+chk "symlinked target is not followed"  'grep -q "target is a symlink" "$SB/install8.log" && ! test -e "$SB/outside/via-link.md"'
+R="$SB/proj3"; mkdir -p "$R/.claude/agents" "$R/.opencode" && cp "$Q/.claude/agents/disallow.md" "$R/.claude/agents/" && ln -s "$SB/outside" "$R/.opencode/agents"
+if ./opencode/install.sh --project "$R" > "$SB/install9.log" 2>&1; then linked=0; else linked=1; fi
+chk "symlinked agents dir is refused"   '[ "$linked" = 1 ] && grep -q "refusing to write outside" "$SB/install9.log" && [ -z "$(ls "$SB/outside")" ]'
+
 # Behavioral: when the opencode CLI is present, prove OpenCode itself accepts everything.
 if command -v opencode >/dev/null; then
   git -C "$SB/proj" init -q
@@ -69,6 +90,8 @@ if command -v opencode >/dev/null; then
   chk "opencode: agent loads"     'grep -q "\"mode\": \"subagent\"" "$SB/agent.out"'
   (cd "$SB/proj" && opencode debug agent payments-architect > "$SB/pagent.out" 2>&1)
   chk "opencode: project agent loads" 'grep -q "\"mode\": \"subagent\"" "$SB/pagent.out"'
+  (cd "$Q" && git init -q && opencode debug agent disallow > "$SB/dagent.out" 2>&1)
+  chk "opencode: hardened agents load" 'grep -q "\"mode\": \"subagent\"" "$SB/dagent.out"'
 else
   echo "  skip opencode CLI checks (opencode not installed)"
 fi
