@@ -19,9 +19,17 @@
 //                  {"*": deny, "git *": allow}; no Bash -> bash deny; no
 //                  WebFetch/WebSearch/Task -> webfetch/websearch/task deny.
 //                  No tools line at all -> no permission block (inherits).
+//                  OpenCode checks each part of a chained command on its
+//                  own and exempts cd, so `cd <dir> && npx tsc --noEmit`
+//                  passes on "npx tsc *" alone, while `git status && echo x`
+//                  is denied at the echo (read from the 1.19.6 binary).
 //   body        -> kept; harness:-qualified names become bare
+//   CLAUDE.md   -> "AGENTS.md (or CLAUDE.md)" in description and body: OpenCode's
+//                  project file is AGENTS.md, and a project set up for OpenCode
+//                  alone has no CLAUDE.md for the agent to read
 //
-// The three graph agents are skipped: they exist to be dispatched by the
+// Files whose name starts with "_" are templates (scaffold/agents/_*.template.md)
+// and are skipped. The three graph agents are skipped too: they exist to be dispatched by the
 // plan-graph/review-graph workflow scripts, which OpenCode cannot run.
 //
 // A generated file carries MARK. Re-running overwrites generated files and never
@@ -57,6 +65,7 @@ function parseFrontmatter(text) {
 }
 
 const unqualify = s => s.replace(/harness:([a-z0-9-]+)/g, '$1')
+const projectFile = s => s.replace(/(?<![\w./-])CLAUDE\.md/g, 'AGENTS.md (or CLAUDE.md)')
 
 function toPermission(tools) {
   if (tools === undefined || tools.trim() === '') return null
@@ -81,7 +90,7 @@ function toPermission(tools) {
 
 function convert(text) {
   const { fields, body } = parseFrontmatter(text)
-  const description = unqualify((fields.description || '').split(/\s*Examples?:|<example>/)[0])
+  const description = projectFile(unqualify((fields.description || '').split(/\s*Examples?:|<example>/)[0]))
     .replace(/\s+/g, ' ')
     .trim()
   const out = ['---', MARK, `description: ${JSON.stringify(description)}`, 'mode: subagent']
@@ -95,13 +104,18 @@ function convert(text) {
     }
   }
   out.push('---')
-  return { name: fields.name, text: out.join('\n') + '\n' + unqualify(body) }
+  return { name: fields.name, text: out.join('\n') + '\n' + projectFile(unqualify(body)) }
 }
 
 fs.mkdirSync(dest, { recursive: true })
 let converted = 0
-for (const file of fs.readdirSync(src).filter(f => f.endsWith('.md')).sort()) {
-  const { name, text } = convert(fs.readFileSync(path.join(src, file), 'utf8'))
+for (const file of fs.readdirSync(src).filter(f => f.endsWith('.md') && !f.startsWith('_')).sort()) {
+  let result
+  try { result = convert(fs.readFileSync(path.join(src, file), 'utf8')) } catch (e) {
+    console.log(`  not an agent file (${e.message}) - skipped: ${path.join(src, file)}`)
+    continue
+  }
+  const { name, text } = result
   const agent = name || path.basename(file, '.md')
   if (GRAPH_AGENTS.has(agent)) continue
   const target = path.join(dest, `${agent}.md`)

@@ -43,22 +43,24 @@ agents), the plan protocol has you write each consultation yourself, in order,
 inside the same context: risks, files to touch, the approach that architect
 would insist on. In OpenCode with the harness agents installed
 (`opencode/install.sh --with-agents`), dispatch each architect as a subagent
-instead - it starts from a fresh context.
+instead, by the name in the Subagent column - it starts from a fresh context.
 
-| Architect | Domain | Triggers |
-|-------|--------|----------|
-| General architect | General | **DEFAULT** - use when unsure |
-| Frontend architect | UI/React/CSS | components, hooks, styling, `*.tsx` |
-| API architect | REST/API design | endpoints, request/response shapes, routes |
-| Database architect | Database | models, schema, migrations, SQL |
-| Security architect | Auth/security | auth, encryption, OWASP, secrets |
-| Test architect | Testing | tests, coverage, mocks, `*.test.*` |
-| Performance architect | Performance | optimization, cache, bundle, slow |
-| Docs architect | Documentation | docs, README, JSDoc, guides |
-| AI systems architect | AI/LLM/MCP | agents, prompts, MCP, `.codex/`, `.opencode/` |
-| Android architect | Android/Kotlin | `*.kt`, Android Studio, Gradle |
+| Architect | Subagent | Domain | Triggers |
+|-------|----------|--------|----------|
+| General architect | `code-architect` | General | **DEFAULT** - use when unsure |
+| Frontend architect | `frontend-architect` | UI/React/CSS | components, hooks, styling, `*.tsx` |
+| API architect | `api-architect` | REST/API design | endpoints, request/response shapes, routes |
+| Database architect | `db-architect` | Database | models, schema, migrations, SQL |
+| Security architect | `security-architect` | Auth/security | auth, encryption, OWASP, secrets |
+| Test architect | `test-architect` | Testing | tests, coverage, mocks, `*.test.*` |
+| Performance architect | `performance-architect` | Performance | optimization, cache, bundle, slow |
+| Docs architect | `docs-architect` | Documentation | docs, README, JSDoc, guides |
+| AI systems architect | `ai-systems-architect` | AI/LLM/MCP | agents, prompts, MCP, `.codex/`, `.opencode/` |
+| Android architect | `android-architect` | Android/Kotlin | `*.kt`, Android Studio, Gradle |
 <!-- FILL: add one row per domain architect this project needs, e.g.:
-| Billing architect | Payments/billing | invoices, subscriptions, src/billing/** | -->
+| Billing architect | `billing-architect` | Payments/billing | invoices, subscriptions, src/billing/** |
+     A project architect in .claude/agents/ reaches OpenCode once you run
+     opencode/install.sh --project <this-project-dir>. -->
 
 ## Project Overview
 
