@@ -47,7 +47,7 @@ if [ "${1:-}" = "--project" ]; then
     echo "no project architects to convert ($PROJ/.claude/agents does not exist)"
     exit 0
   fi
-  node "$REPO/opencode/convert-agents.mjs" "$PROJ/.claude/agents" "$PROJ/.opencode/agents"
+  node "$REPO/opencode/convert-agents.mjs" "$PROJ/.claude/agents" "$PROJ/.opencode/agents" --within "$PROJ"
   echo "restart OpenCode in that project to load the changes"
   exit 0
 fi
