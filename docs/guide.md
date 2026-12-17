@@ -31,7 +31,7 @@ else, read the first two tables.
 | `--graph` review, full lens coverage | The `pr-review-toolkit` plugin (claude-plugins-official) for 2 of 5 lenses | Without it those two lenses skip gracefully and the result is marked partial |
 | `global/install.sh` | macOS-ish environment (the hooks use AppleScript), `jq`, `python3` | Skip it entirely on Linux — the engine works without it |
 | `codex/install.sh` | OpenAI Codex ≥ 0.98 | — |
-| `opencode/install.sh` | OpenCode (verified on 1.18.31); `node` only for `--with-agents` | `jq`, the GitHub CLI |
+| `opencode/install.sh` | OpenCode (verified on 1.19.6); `node` only for `--with-agents` and `--project` | `jq`, the GitHub CLI |
 
 One sentence to remember: **only `/harness:pr` touches the GitHub CLI.**
 Everything else is plain git.

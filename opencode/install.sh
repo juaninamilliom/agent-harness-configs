@@ -3,7 +3,8 @@
 # (default ${XDG_CONFIG_HOME:-$HOME/.config}/opencode).
 #
 # Docs check (verified 2026-09-17 against opencode.ai/docs and OpenCode
-# 1.18.31 run in a sandboxed HOME/XDG_CONFIG_HOME):
+# 1.18.31 run in a sandboxed HOME/XDG_CONFIG_HOME; re-run 2026-12-17 on
+# 1.19.6, including live sessions on a local model):
 #   (a) Commands: <config>/commands/*.md, invoked as /<filename>. Frontmatter
 #       `description:`; unknown keys (the protocols' `argument-hint:`) are
 #       accepted. Body placeholders $ARGUMENTS and $1..$n work, so the Codex
@@ -27,9 +28,29 @@
 #       and paste what you want. Config loads once at startup: restart OpenCode
 #       after installing.
 #
+#   (f) --project <dir> converts that project's own architects
+#       (<dir>/.claude/agents/*.md, the files /harness:make-architect writes)
+#       into <dir>/.opencode/agents, OpenCode's project agent folder. OpenCode
+#       ignores .claude/agents, so without this a project's domain architects
+#       never reach it. Templates (_*.template.md) are skipped. Re-run after
+#       adding or changing an architect.
+#
 # Usage: install.sh [--with-agents] [opencode-config-dir]
+#        install.sh --project <project-dir>
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+
+if [ "${1:-}" = "--project" ]; then
+  PROJ="${2:?usage: install.sh --project <project-dir>}"
+  command -v node >/dev/null || { echo "--project needs node" >&2; exit 1; }
+  if [ ! -d "$PROJ/.claude/agents" ]; then
+    echo "no project architects to convert ($PROJ/.claude/agents does not exist)"
+    exit 0
+  fi
+  node "$REPO/opencode/convert-agents.mjs" "$PROJ/.claude/agents" "$PROJ/.opencode/agents"
+  echo "restart OpenCode in that project to load the changes"
+  exit 0
+fi
 WITH_AGENTS=0
 if [ "${1:-}" = "--with-agents" ]; then WITH_AGENTS=1; shift; fi
 TARGET="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"

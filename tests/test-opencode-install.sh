@@ -32,15 +32,34 @@ chk "graph agents skipped"        '! test -e "$OC/agents/claim-refuter.md" && ! 
 chk "no claude-only frontmatter"  '! grep -lE "^(tools|color|model|name):" "$OC"/agents/*.md'
 chk "every agent is a subagent"   '[ "$(grep -l "^mode: subagent$" "$OC"/agents/*.md | wc -l | tr -d " ")" = "16" ]'
 chk "tools mapped to permission"  'grep -q "\"git \*\": allow" "$OC/agents/api-architect.md" && grep -q "edit: deny" "$OC/agents/api-architect.md"'
+chk "rules name the reviewer"     'grep -q "\`pr-review\` subagent" "$OC/AGENTS.md"'
+chk "plan command dispatches"     'grep -q "dispatch it with the task" "$OC/commands/harness-plan.md"'
+chk "review command never edits"  'grep -q "never edits files" "$OC/commands/harness-review.md" && grep -q "pr-review" "$OC/commands/harness-review.md"'
+chk "suggested config asks on edit" 'node -e "process.exit(JSON.parse(require(\"fs\").readFileSync(\"opencode/opencode.suggested.json\")).permission.edit===\"ask\"?0:1)"'
+chk "project file is AGENTS.md first" 'grep -q "AGENTS.md (or CLAUDE.md)" "$OC/agents/pr-review.md" && ! grep -hE "CLAUDE\.md" "$OC"/agents/*.md | grep -vq "AGENTS.md (or CLAUDE.md)"'
 chk "names unqualified"           '! grep -l "harness:" "$OC"/agents/*.md'
 chk "examples stripped"           '! grep -qE "^description:.*(<example>|Examples:)" "$OC"/agents/*.md'
 printf -- '---\ndescription: mine\nmode: subagent\n---\nmy agent\n' > "$OC/agents/pr-review.md"
 ./opencode/install.sh --with-agents "$OC" > "$SB/install5.log" 2>&1
 chk "user agent never overwritten" 'grep -q "my agent" "$OC/agents/pr-review.md" && grep -qi "skipped" "$SB/install5.log"'
 
+# --project: a project's own architects (Claude format) become OpenCode agents; templates don't.
+P="$SB/proj"; mkdir -p "$P/.claude/agents"
+cp plugins/harness/agents/api-architect.md "$P/.claude/agents/payments-architect.md"
+sed -i.orig 's/^name: .*/name: payments-architect/' "$P/.claude/agents/payments-architect.md" && rm "$P/.claude/agents/payments-architect.md.orig"
+cp scaffold/agents/_domain-architect.template.md "$P/.claude/agents/"
+printf 'no frontmatter here\n' > "$P/.claude/agents/notes.md"
+./opencode/install.sh --project "$P" > "$SB/install6.log" 2>&1
+chk "project architect converted" 'grep -q "^mode: subagent$" "$P/.opencode/agents/payments-architect.md" && ! grep -qE "^(tools|color|model|name):" "$P/.opencode/agents/payments-architect.md"'
+chk "project templates skipped"   '! ls "$P/.opencode/agents" | grep -q template'
+chk "non-agent file skipped, run continues" 'grep -q "not an agent file" "$SB/install6.log" && ! test -e "$P/.opencode/agents/notes.md"'
+chk "project mode leaves global config alone" '[ "$(ls "$OC/agents" | wc -l | tr -d " ")" = "16" ]'
+./opencode/install.sh --project "$SB/empty-proj" > "$SB/install7.log" 2>&1
+chk "project without agents is a no-op" 'grep -q "no project architects" "$SB/install7.log"'
+
 # Behavioral: when the opencode CLI is present, prove OpenCode itself accepts everything.
 if command -v opencode >/dev/null; then
-  mkdir -p "$SB/proj" && git -C "$SB/proj" init -q
+  git -C "$SB/proj" init -q
   export HOME="$SB" XDG_CONFIG_HOME="$SB/.config" XDG_DATA_HOME="$SB/.local/share" XDG_CACHE_HOME="$SB/.cache" XDG_STATE_HOME="$SB/.local/state"
   (cd "$SB/proj" && opencode debug config > "$SB/cfg.out" 2>&1)
   chk "opencode: config valid"    'grep -q "\"harness-plan\"" "$SB/cfg.out" && ! grep -q "Configuration is invalid" "$SB/cfg.out"'
@@ -48,6 +67,8 @@ if command -v opencode >/dev/null; then
   chk "opencode: skills listed"   'grep -q "\"name\": \"harness-review\"" "$SB/skill.out"'
   (cd "$SB/proj" && opencode debug agent api-architect > "$SB/agent.out" 2>&1)
   chk "opencode: agent loads"     'grep -q "\"mode\": \"subagent\"" "$SB/agent.out"'
+  (cd "$SB/proj" && opencode debug agent payments-architect > "$SB/pagent.out" 2>&1)
+  chk "opencode: project agent loads" 'grep -q "\"mode\": \"subagent\"" "$SB/pagent.out"'
 else
   echo "  skip opencode CLI checks (opencode not installed)"
 fi

@@ -76,6 +76,8 @@ git clone https://github.com/juaninamilliom/agent-harness-config.git && cd agent
 
 # 4. OpenCode (port with optional real subagents), optional
 ./opencode/install.sh --with-agents
+#    and per project, once it has its own architects:
+./opencode/install.sh --project ~/code/my-project
 ```
 
 Forking instead of consuming this marketplace? Re-point one line:
