@@ -15,4 +15,5 @@ Create a real git worktree for parallel work. Input: $ARGUMENTS = <name>
    copy nothing and say so.
 4. Install deps per the table, else by lockfile (pnpm-lock.yaml -> pnpm
    install, yarn.lock -> yarn, else npm install).
-5. Cleanup later is git worktree remove - never rm -rf (stale registry).
+5. Cleanup later is the worktree-remove protocol - never rm -rf (stale
+   registry).
