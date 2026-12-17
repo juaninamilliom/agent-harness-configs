@@ -23,7 +23,10 @@
 #   (d) Agents: <config>/agents/*.md. OpenCode validates agent frontmatter
 #       strictly and REFUSES TO START on a Claude Code agent file (`tools` must
 #       be an object, `color` a hex or theme name), so agents are converted by
-#       convert-agents.mjs, never copied. Source: opencode.ai/docs/agents.
+#       convert-agents.mjs, never copied. A converted agent denies every tool
+#       by default and allows the ones its `tools` line names; a file outside
+#       the accepted format is skipped (docs/opencode-converter-findings.md).
+#       Source: opencode.ai/docs/agents.
 #   (e) opencode.json is never modified - review opencode/opencode.suggested.json
 #       and paste what you want. Config loads once at startup: restart OpenCode
 #       after installing.
