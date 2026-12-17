@@ -10,10 +10,10 @@ real_before=$(ls -laR "$real_cfg" 2>/dev/null | grep -v node_modules | md5 -q 2>
 
 OC="$SB/.config/opencode"
 ./opencode/install.sh "$OC" > "$SB/install.log" 2>&1
-chk "commands installed"          'test -f "$OC/commands/harness-plan.md" && test -f "$OC/commands/harness-worktree.md"'
-chk "all five commands"           '[ "$(ls "$OC/commands" | wc -l | tr -d " ")" = "5" ]'
+chk "commands installed"          'test -f "$OC/commands/harness-plan.md" && test -f "$OC/commands/harness-worktree.md" && test -f "$OC/commands/harness-worktree-remove.md"'
+chk "all six commands"            '[ "$(ls "$OC/commands" | wc -l | tr -d " ")" = "6" ]'
 chk "skills installed"            'test -f "$OC/skills/harness-plan/SKILL.md" && grep -q "^name: harness-plan$" "$OC/skills/harness-plan/SKILL.md"'
-chk "all five skills"             '[ "$(find "$OC/skills" -name SKILL.md | wc -l | tr -d " ")" = "5" ]'
+chk "all six skills"              '[ "$(find "$OC/skills" -name SKILL.md | wc -l | tr -d " ")" = "6" ]'
 chk "AGENTS.md installed"         'grep -q "Read the code first" "$OC/AGENTS.md"'
 chk "opencode.json not touched"   '! test -f "$OC/opencode.json"'
 chk "agents not installed by default" '! test -d "$OC/agents"'
